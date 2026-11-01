@@ -161,133 +161,166 @@ class Alert(Base):
     project = relationship("Project", back_populates="alerts")
     camera = relationship("Camera", back_populates="alerts")
 
-# DB Initialization function
-async def init_db():
-    async with engine.begin() as conn:
-        # If PostgreSQL, enable uuid extension just in case
-        if "postgresql" in DATABASE_URL:
-            from sqlalchemy import text
-            await conn.execute(text('CREATE EXTENSION IF NOT EXISTS "uuid-ossp";'))
-        await conn.run_sync(Base.metadata.create_all)
-        
-        # Fast Index and Schema Optimization
+async def _setup_database_schema(conn):
+    # If PostgreSQL, enable uuid extension just in case
+    if "postgresql" in DATABASE_URL:
+        from sqlalchemy import text
+        await conn.execute(text('CREATE EXTENSION IF NOT EXISTS "uuid-ossp";'))
+    await conn.run_sync(Base.metadata.create_all)
+    
+    # Fast Index and Schema Optimization
+    try:
+        from sqlalchemy import inspect, text
+        def check_and_add_indexes_columns(sync_conn):
+            inspector = inspect(sync_conn)
+            tables = inspector.get_table_names()
+            
+            if 'alerts' in tables:
+                columns = [col['name'] for col in inspector.get_columns('alerts')]
+                if 'is_trashed' not in columns:
+                    sync_conn.execute(text("ALTER TABLE alerts ADD COLUMN is_trashed BOOLEAN DEFAULT FALSE;"))
+                if 'is_new' not in columns:
+                    sync_conn.execute(text("ALTER TABLE alerts ADD COLUMN is_new BOOLEAN DEFAULT TRUE;"))
+                if 'anomaly_type' not in columns:
+                    sync_conn.execute(text("ALTER TABLE alerts ADD COLUMN anomaly_type VARCHAR(50);"))
+
+            if 'projects' in tables:
+                proj_columns = [col['name'] for col in inspector.get_columns('projects')]
+                if 'snapshots_captured' not in proj_columns:
+                    try:
+                        sync_conn.execute(text("ALTER TABLE projects ADD COLUMN IF NOT EXISTS snapshots_captured INTEGER DEFAULT 0;"))
+                    except Exception:
+                        pass
+                try:
+                    sync_conn.execute(text("""
+                        UPDATE projects SET snapshots_captured = COALESCE(
+                            (SELECT count(*) FROM alerts WHERE alerts.project_id = projects.id AND alerts.snapshot_url IS NOT NULL AND alerts.snapshot_url != ''), 
+                            0
+                        );
+                    """))
+                except Exception:
+                    pass
+
+            if 'cameras' in tables:
+                cam_columns = [col['name'] for col in inspector.get_columns('cameras')]
+                if 'allowed_members' not in cam_columns:
+                    try:
+                        sync_conn.execute(text("ALTER TABLE cameras ADD COLUMN IF NOT EXISTS allowed_members TEXT DEFAULT '[]';"))
+                    except Exception:
+                        pass
+                if 'snapshots_captured' not in cam_columns:
+                    try:
+                        sync_conn.execute(text("ALTER TABLE cameras ADD COLUMN IF NOT EXISTS snapshots_captured INTEGER DEFAULT 0;"))
+                    except Exception:
+                        pass
+                try:
+                    sync_conn.execute(text("""
+                        UPDATE cameras SET snapshots_captured = COALESCE(
+                            (SELECT count(*) FROM alerts WHERE alerts.camera_id = cameras.id AND alerts.snapshot_url IS NOT NULL AND alerts.snapshot_url != ''), 
+                            0
+                        );
+                    """))
+                except Exception:
+                    pass
+
+            # Create performance indexes
+            index_sqls = [
+                "CREATE INDEX IF NOT EXISTS idx_projects_owner_id ON projects (owner_id);",
+                "CREATE INDEX IF NOT EXISTS idx_project_members_email ON project_members (email);",
+                "CREATE INDEX IF NOT EXISTS idx_project_members_project_id ON project_members (project_id);",
+                "CREATE INDEX IF NOT EXISTS idx_cameras_project_id ON cameras (project_id);",
+                "CREATE INDEX IF NOT EXISTS idx_alerts_project_id ON alerts (project_id);",
+                "CREATE INDEX IF NOT EXISTS idx_alerts_camera_id ON alerts (camera_id);",
+                "CREATE INDEX IF NOT EXISTS idx_alerts_is_trashed_new ON alerts (project_id, is_trashed, is_new);",
+                "CREATE INDEX IF NOT EXISTS idx_alerts_proj_trashed_created ON alerts (project_id, is_trashed, created_at DESC);",
+                "CREATE INDEX IF NOT EXISTS idx_alerts_proj_resolved ON alerts (project_id, is_resolved);",
+                "CREATE INDEX IF NOT EXISTS idx_alerts_created_at ON alerts (created_at DESC);"
+            ]
+            for idx_sql in index_sqls:
+                try:
+                    sync_conn.execute(text(idx_sql))
+                except Exception:
+                    pass
+
+        await conn.run_sync(check_and_add_indexes_columns)
+
+        # Install User-Level Cascade Deletion Trigger
         try:
-            from sqlalchemy import inspect, text
-            def check_and_add_indexes_columns(sync_conn):
-                inspector = inspect(sync_conn)
-                tables = inspector.get_table_names()
-                
-                if 'alerts' in tables:
-                    columns = [col['name'] for col in inspector.get_columns('alerts')]
-                    if 'is_trashed' not in columns:
-                        sync_conn.execute(text("ALTER TABLE alerts ADD COLUMN is_trashed BOOLEAN DEFAULT FALSE;"))
-                    if 'is_new' not in columns:
-                        sync_conn.execute(text("ALTER TABLE alerts ADD COLUMN is_new BOOLEAN DEFAULT TRUE;"))
-                    if 'anomaly_type' not in columns:
-                        sync_conn.execute(text("ALTER TABLE alerts ADD COLUMN anomaly_type VARCHAR(50);"))
+            from sqlalchemy import text
+            if "postgresql" in DATABASE_URL:
+                await conn.execute(text("""
+                    CREATE OR REPLACE FUNCTION delete_user_cascading_data()
+                    RETURNS TRIGGER AS $$
+                    BEGIN
+                        -- 1. Delete all projects owned by this user
+                        DELETE FROM projects WHERE owner_id = OLD.id OR owner_id = OLD.email;
+                        
+                        -- 2. Delete any member invitations/roles for this user in other projects
+                        DELETE FROM project_members WHERE LOWER(email) = LOWER(OLD.email);
+                        
+                        RETURN OLD;
+                    END;
+                    $$ LANGUAGE plpgsql;
+                """))
+                await conn.execute(text("DROP TRIGGER IF EXISTS trg_cascade_delete_user ON users;"))
+                await conn.execute(text("""
+                    CREATE TRIGGER trg_cascade_delete_user
+                    BEFORE DELETE ON users
+                    FOR EACH ROW
+                    EXECUTE FUNCTION delete_user_cascading_data();
+                """))
+                print("[Database] Verified PostgreSQL cascade deletion trigger on 'users'.")
+            else:
+                await conn.execute(text("""
+                    CREATE TRIGGER IF NOT EXISTS trg_cascade_delete_user_projects
+                    BEFORE DELETE ON users
+                    FOR EACH ROW
+                    BEGIN
+                        DELETE FROM projects WHERE owner_id = OLD.id OR owner_id = OLD.email;
+                        DELETE FROM project_members WHERE LOWER(email) = LOWER(OLD.email);
+                    END;
+                """))
+        except Exception as trg_err:
+            print(f"[Database] Warning setting up cascade trigger: {trg_err}")
 
-                if 'projects' in tables:
-                    proj_columns = [col['name'] for col in inspector.get_columns('projects')]
-                    if 'snapshots_captured' not in proj_columns:
-                        try:
-                            sync_conn.execute(text("ALTER TABLE projects ADD COLUMN IF NOT EXISTS snapshots_captured INTEGER DEFAULT 0;"))
-                        except Exception:
-                            pass
-                    try:
-                        sync_conn.execute(text("""
-                            UPDATE projects SET snapshots_captured = COALESCE(
-                                (SELECT count(*) FROM alerts WHERE alerts.project_id = projects.id AND alerts.snapshot_url IS NOT NULL AND alerts.snapshot_url != ''), 
-                                0
-                            );
-                        """))
-                    except Exception:
-                        pass
+    except Exception as e:
+        print(f"Migration warning: {e}")
 
-                if 'cameras' in tables:
-                    cam_columns = [col['name'] for col in inspector.get_columns('cameras')]
-                    if 'allowed_members' not in cam_columns:
-                        try:
-                            sync_conn.execute(text("ALTER TABLE cameras ADD COLUMN IF NOT EXISTS allowed_members TEXT DEFAULT '[]';"))
-                        except Exception:
-                            pass
-                    if 'snapshots_captured' not in cam_columns:
-                        try:
-                            sync_conn.execute(text("ALTER TABLE cameras ADD COLUMN IF NOT EXISTS snapshots_captured INTEGER DEFAULT 0;"))
-                        except Exception:
-                            pass
-                    try:
-                        sync_conn.execute(text("""
-                            UPDATE cameras SET snapshots_captured = COALESCE(
-                                (SELECT count(*) FROM alerts WHERE alerts.camera_id = cameras.id AND alerts.snapshot_url IS NOT NULL AND alerts.snapshot_url != ''), 
-                                0
-                            );
-                        """))
-                    except Exception:
-                        pass
-
-                # Create performance indexes
-                index_sqls = [
-                    "CREATE INDEX IF NOT EXISTS idx_projects_owner_id ON projects (owner_id);",
-                    "CREATE INDEX IF NOT EXISTS idx_project_members_email ON project_members (email);",
-                    "CREATE INDEX IF NOT EXISTS idx_project_members_project_id ON project_members (project_id);",
-                    "CREATE INDEX IF NOT EXISTS idx_cameras_project_id ON cameras (project_id);",
-                    "CREATE INDEX IF NOT EXISTS idx_alerts_project_id ON alerts (project_id);",
-                    "CREATE INDEX IF NOT EXISTS idx_alerts_camera_id ON alerts (camera_id);",
-                    "CREATE INDEX IF NOT EXISTS idx_alerts_is_trashed_new ON alerts (project_id, is_trashed, is_new);",
-                    "CREATE INDEX IF NOT EXISTS idx_alerts_proj_trashed_created ON alerts (project_id, is_trashed, created_at DESC);",
-                    "CREATE INDEX IF NOT EXISTS idx_alerts_proj_resolved ON alerts (project_id, is_resolved);",
-                    "CREATE INDEX IF NOT EXISTS idx_alerts_created_at ON alerts (created_at DESC);"
-                ]
-                for idx_sql in index_sqls:
-                    try:
-                        sync_conn.execute(text(idx_sql))
-                    except Exception:
-                        pass
-
-            await conn.run_sync(check_and_add_indexes_columns)
-
-            # Install User-Level Cascade Deletion Trigger
-            # Ensures deleting a user automatically cascades to all their projects, cameras, members, and alerts!
+# DB Initialization function with resilient fallback
+async def init_db():
+    global engine, AsyncSessionLocal, DATABASE_URL, is_postgres
+    try:
+        async with engine.begin() as conn:
+            await _setup_database_schema(conn)
+    except Exception as e:
+        if is_postgres:
+            print(f"[Database Warning] Unable to reach remote PostgreSQL database ({e}).")
+            print("[Database Fallback] Automatically falling back to local SQLite database (security.db)...")
+            BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+            db_path = os.path.join(BASE_DIR, "security.db")
+            DATABASE_URL = f"sqlite+aiosqlite:///{db_path}"
+            is_postgres = False
             try:
-                from sqlalchemy import text
-                if "postgresql" in DATABASE_URL:
-                    await conn.execute(text("""
-                        CREATE OR REPLACE FUNCTION delete_user_cascading_data()
-                        RETURNS TRIGGER AS $$
-                        BEGIN
-                            -- 1. Delete all projects owned by this user
-                            DELETE FROM projects WHERE owner_id = OLD.id OR owner_id = OLD.email;
-                            
-                            -- 2. Delete any member invitations/roles for this user in other projects
-                            DELETE FROM project_members WHERE LOWER(email) = LOWER(OLD.email);
-                            
-                            RETURN OLD;
-                        END;
-                        $$ LANGUAGE plpgsql;
-                    """))
-                    await conn.execute(text("DROP TRIGGER IF EXISTS trg_cascade_delete_user ON users;"))
-                    await conn.execute(text("""
-                        CREATE TRIGGER trg_cascade_delete_user
-                        BEFORE DELETE ON users
-                        FOR EACH ROW
-                        EXECUTE FUNCTION delete_user_cascading_data();
-                    """))
-                    print("[Database] Verified PostgreSQL cascade deletion trigger on 'users'.")
-                else:
-                    await conn.execute(text("""
-                        CREATE TRIGGER IF NOT EXISTS trg_cascade_delete_user_projects
-                        BEFORE DELETE ON users
-                        FOR EACH ROW
-                        BEGIN
-                            DELETE FROM projects WHERE owner_id = OLD.id OR owner_id = OLD.email;
-                            DELETE FROM project_members WHERE LOWER(email) = LOWER(OLD.email);
-                        END;
-                    """))
-            except Exception as trg_err:
-                print(f"[Database] Warning setting up cascade trigger: {trg_err}")
-
-        except Exception as e:
-            print(f"Migration warning: {e}")
+                await engine.dispose()
+            except Exception:
+                pass
+            engine = create_async_engine(
+                DATABASE_URL,
+                echo=False,
+                future=True,
+                pool_pre_ping=False,
+                pool_recycle=600,
+                pool_size=5,
+                max_overflow=10,
+                pool_timeout=10,
+                connect_args={"check_same_thread": False}
+            )
+            AsyncSessionLocal.configure(bind=engine)
+            async with engine.begin() as conn:
+                await _setup_database_schema(conn)
+            print("[Database Fallback] Successfully initialized and switched to local SQLite database.")
+        else:
+            raise e
 
 # Pre-warm connection pool on startup
 async def warmup_db():
