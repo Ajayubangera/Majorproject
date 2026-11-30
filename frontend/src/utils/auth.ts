@@ -1,3 +1,5 @@
+import { API_BASE } from "../config/api";
+
 export interface UserInfo {
   email: string;
   name: string;
@@ -65,4 +67,33 @@ export function getCurrentUser(): UserInfo | null {
   cachedToken = token;
   cachedUser = decodeToken(token);
   return cachedUser;
+}
+
+/**
+ * Verifies with the backend that the cached JWT is still valid
+ * and the user account still exists in the database.
+ * Clears the local session if the backend rejects the token (401).
+ */
+export async function verifySessionWithBackend(): Promise<boolean> {
+  const token = getSessionToken();
+  if (!token) {
+    return false;
+  }
+  try {
+    const res = await fetch(`${API_BASE}/api/auth/me`, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    });
+    if (res.status === 401) {
+      clearSession();
+      cachedToken = null;
+      cachedUser = null;
+      return false;
+    }
+    return true;
+  } catch {
+    // Keep session on transient network errors so offline/restarting backend doesn't force logout
+    return true;
+  }
 }

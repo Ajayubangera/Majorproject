@@ -12,7 +12,7 @@ load_dotenv(dotenv_path=os.path.join(os.path.dirname(os.path.dirname(os.path.abs
 load_dotenv(dotenv_path=os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 load_dotenv()
 
-from fastapi import FastAPI, Depends, HTTPException, status, WebSocket, WebSocketDisconnect, BackgroundTasks, Form, Request, Response
+from fastapi import FastAPI, Depends, HTTPException, status, WebSocket, WebSocketDisconnect, BackgroundTasks, Form, Request, Response, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -543,21 +543,49 @@ def verify_password_reset_token(token: str) -> Optional[str]:
     except JWTError:
         return None
 
-# Dependency to check auth
-async def get_current_user(token: str):
+# Dependency to check auth (validates JWT and verifies user still exists in DB)
+async def get_current_user(
+    authorization: Optional[str] = Header(default=None),
+    token: Optional[str] = None,
+    db: AsyncSession = Depends(get_db)
+):
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
+    bearer_token = token
+    if authorization and authorization.lower().startswith("bearer "):
+        bearer_token = authorization[7:].strip()
+    if not bearer_token:
+        raise credentials_exception
+
     try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        payload = jwt.decode(bearer_token, SECRET_KEY, algorithms=[ALGORITHM])
         email: str = payload.get("sub")
         if email is None:
             raise credentials_exception
-        return payload
     except JWTError:
         raise credentials_exception
+
+    result = await db.execute(select(User).where(User.email == email))
+    user = result.scalars().first()
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Account no longer exists",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return payload
+
+@app.get("/api/auth/me")
+async def verify_session(current_user: dict = Depends(get_current_user)):
+    """Verifies that the caller's JWT is valid and the user account still exists in the database."""
+    return {
+        "email": current_user.get("sub"),
+        "name": current_user.get("name"),
+        "org": current_user.get("org")
+    }
 
 # REST Endpoints
 

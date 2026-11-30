@@ -1,15 +1,34 @@
+import { useEffect, useState } from "react";
 import { BrowserRouter as Router, Routes, Route, Navigate } from "react-router-dom";
 import AuthPage from "./pages/Auth";
 import Dashboard from "./pages/Dashboard";
 import ProjectNew from "./pages/ProjectNew";
 import ProjectSetup from "./pages/ProjectSetup";
 import ProjectView from "./pages/ProjectView";
-import { getSessionToken } from "./utils/auth";
+import { getSessionToken, verifySessionWithBackend } from "./utils/auth";
 
 // Protected Route Wrapper
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const token = getSessionToken();
-  return token ? <>{children}</> : <Navigate to="/auth" replace />;
+  const [isValid, setIsValid] = useState<boolean>(Boolean(token));
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!token) {
+      setIsValid(false);
+      return;
+    }
+    verifySessionWithBackend().then((valid) => {
+      if (!cancelled) {
+        setIsValid(valid);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
+
+  return token && isValid ? <>{children}</> : <Navigate to="/auth" replace />;
 }
 
 // Redirect Root to Dashboard or Auth
