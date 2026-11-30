@@ -110,3 +110,25 @@ This automatically boots:
 - **React Frontend**: Optimized production SPA build
 - **Health Check Endpoint**: `http://localhost/api/health`
 
+#### Managing Docker Containers
+* **Start containers (without rebuilding):**
+  ```bash
+  docker compose up -d
+  ```
+* **Stop and remove containers:**
+  ```bash
+  docker compose down
+  ```
+* **Stop containers without removing them (pause):**
+  ```bash
+  docker compose stop
+  ```
+* **View live backend logs:**
+  ```bash
+  docker compose logs -f backend
+  ```
+* **Restart/recreate backend after `.env` changes:**
+  ```bash
+  docker compose up -d --force-recreate backend
+  ```
+
