@@ -1125,9 +1125,12 @@ async def delete_project_member(project_id: str, member_id: str, db: AsyncSessio
     removed_email = member.email
     removed_role = member.role
 
-    # Fetch project details for email notification
+    # Fetch project details for owner protection & email notification
     proj_res = await db.execute(select(Project).where(Project.id == project_id))
     project = proj_res.scalar_one_or_none()
+    if project and member.email.strip().lower() == project.owner_id.strip().lower():
+        raise HTTPException(status_code=403, detail="The project owner cannot be removed from the workspace.")
+
     project_name = project.name if project else "Surveillance Workspace"
     project_location = project.location if project else "Facility"
 
@@ -1178,6 +1181,11 @@ async def update_project_member_role(
     member = member_res.scalars().first()
     if not member:
         raise HTTPException(status_code=404, detail="Member not found")
+
+    proj_res = await db.execute(select(Project).where(Project.id == project_id))
+    project = proj_res.scalar_one_or_none()
+    if project and member.email.strip().lower() == project.owner_id.strip().lower():
+        raise HTTPException(status_code=403, detail="The project owner's role is permanently locked as Admin and cannot be changed.")
 
     old_role = member.role
     member.role = target_role

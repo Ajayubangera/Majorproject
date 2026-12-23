@@ -2521,7 +2521,12 @@ export default function Dashboard() {
                   </div>
                 ) : (
                   <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-                    {projectMembers.map((member) => (
+                    {projectMembers.map((member) => {
+                      const isProjectOwner =
+                        member.email.trim().toLowerCase() ===
+                        activeAccessProject.owner_id?.trim().toLowerCase();
+                      const displayRole = isProjectOwner ? "admin" : member.role;
+                      return (
                       <div
                         key={member.id || member.email}
                         style={{
@@ -2541,39 +2546,58 @@ export default function Dashboard() {
                             <div style={{ fontSize: "0.7rem", color: "var(--text-muted)", display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px", marginTop: "4px" }}>
                               <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                                 <span>Role:</span>
-                                <select
-                                  value={member.role}
-                                  onChange={(e) => handleUpdateMemberRole(member.id, e.target.value)}
-                                  disabled={updatingMemberId === member.id}
-                                  title="Click to change member role (Admin / Responder / Viewer)"
-                                  style={{
-                                    background: member.role === "admin" ? "rgba(6, 182, 212, 0.18)" : member.role === "responder" ? "rgba(245, 158, 11, 0.18)" : "rgba(255, 255, 255, 0.08)",
-                                    border: `1px solid ${member.role === "admin" ? "var(--secondary)" : member.role === "responder" ? "var(--warning)" : "var(--border-glass)"}`,
-                                    color: member.role === "admin" ? "var(--secondary)" : member.role === "responder" ? "var(--warning)" : "var(--text-secondary)",
-                                    padding: "2px 8px",
-                                    borderRadius: "6px",
-                                    fontSize: "0.72rem",
-                                    fontWeight: 700,
-                                    textTransform: "capitalize",
-                                    outline: "none",
-                                    cursor: updatingMemberId === member.id ? "wait" : "pointer",
-                                    opacity: updatingMemberId === member.id ? 0.6 : 1
-                                  }}
-                                >
-                                  <option value="admin" style={{ background: "#160f33", color: "#fff" }}>Admin (Full Control)</option>
-                                  <option value="responder" style={{ background: "#160f33", color: "#fff" }}>Responder (Acknowledge & Alerts)</option>
-                                  <option value="viewer" style={{ background: "#160f33", color: "#fff" }}>Viewer (Read-Only)</option>
-                                </select>
-
-                                {updatingMemberId === member.id && (
-                                  <span style={{ fontSize: "0.68rem", color: "#38bdf8", display: "inline-flex", alignItems: "center", gap: "4px" }}>
-                                    <Loader2 size={11} className="animate-spin" />
-                                    Sending mail...
+                                {isProjectOwner ? (
+                                  <span
+                                    style={{
+                                      background: "rgba(6, 182, 212, 0.18)",
+                                      border: "1px solid var(--secondary)",
+                                      color: "var(--secondary)",
+                                      padding: "2px 8px",
+                                      borderRadius: "6px",
+                                      fontSize: "0.72rem",
+                                      fontWeight: 700,
+                                    }}
+                                    title="Project creator — permanently locked as Admin"
+                                  >
+                                    Admin (Owner)
                                   </span>
+                                ) : (
+                                  <>
+                                    <select
+                                      value={member.role}
+                                      onChange={(e) => handleUpdateMemberRole(member.id, e.target.value)}
+                                      disabled={updatingMemberId === member.id}
+                                      title="Click to change member role (Admin / Responder / Viewer)"
+                                      style={{
+                                        background: member.role === "admin" ? "rgba(6, 182, 212, 0.18)" : member.role === "responder" ? "rgba(245, 158, 11, 0.18)" : "rgba(255, 255, 255, 0.08)",
+                                        border: `1px solid ${member.role === "admin" ? "var(--secondary)" : member.role === "responder" ? "var(--warning)" : "var(--border-glass)"}`,
+                                        color: member.role === "admin" ? "var(--secondary)" : member.role === "responder" ? "var(--warning)" : "var(--text-secondary)",
+                                        padding: "2px 8px",
+                                        borderRadius: "6px",
+                                        fontSize: "0.72rem",
+                                        fontWeight: 700,
+                                        textTransform: "capitalize",
+                                        outline: "none",
+                                        cursor: updatingMemberId === member.id ? "wait" : "pointer",
+                                        opacity: updatingMemberId === member.id ? 0.6 : 1
+                                      }}
+                                    >
+                                      <option value="admin" style={{ background: "#160f33", color: "#fff" }}>Admin (Full Control)</option>
+                                      <option value="responder" style={{ background: "#160f33", color: "#fff" }}>Responder (Acknowledge & Alerts)</option>
+                                      <option value="viewer" style={{ background: "#160f33", color: "#fff" }}>Viewer (Read-Only)</option>
+                                    </select>
+
+                                    {updatingMemberId === member.id && (
+                                      <span style={{ fontSize: "0.68rem", color: "#38bdf8", display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                                        <Loader2 size={11} className="animate-spin" />
+                                        Sending mail...
+                                      </span>
+                                    )}
+                                  </>
                                 )}
                               </div>
 
-                              {member.role !== "viewer" ? (
+                              {displayRole !== "viewer" ? (
                                 <span style={{
                                   fontSize: "0.65rem",
                                   background: "rgba(16, 185, 129, 0.15)",
@@ -2602,38 +2626,41 @@ export default function Dashboard() {
                             </div>
                           </div>
                         </div>
-                        <button
-                          onClick={() => handleRemoveMember(member.id, member.email)}
-                          disabled={removingMemberId === member.id}
-                          style={{
-                            background: "rgba(239, 68, 68, 0.1)",
-                            border: "1px solid rgba(239, 68, 68, 0.25)",
-                            borderRadius: "4px",
-                            color: "var(--danger)",
-                            padding: "4px 8px",
-                            fontSize: "0.7rem",
-                            cursor: removingMemberId === member.id ? "not-allowed" : "pointer",
-                            display: "flex",
-                            alignItems: "center",
-                            gap: "4px",
-                            opacity: removingMemberId === member.id ? 0.6 : 1
-                          }}
-                          title="Remove Access"
-                        >
-                          {removingMemberId === member.id ? (
-                            <>
-                              <Loader2 size={12} className="animate-spin" />
-                              Removing...
-                            </>
-                          ) : (
-                            <>
-                              <Trash2 size={12} />
-                              Remove
-                            </>
-                          )}
-                        </button>
+                        {!isProjectOwner && (
+                          <button
+                            onClick={() => handleRemoveMember(member.id, member.email)}
+                            disabled={removingMemberId === member.id}
+                            style={{
+                              background: "rgba(239, 68, 68, 0.1)",
+                              border: "1px solid rgba(239, 68, 68, 0.25)",
+                              borderRadius: "4px",
+                              color: "var(--danger)",
+                              padding: "4px 8px",
+                              fontSize: "0.7rem",
+                              cursor: removingMemberId === member.id ? "not-allowed" : "pointer",
+                              display: "flex",
+                              alignItems: "center",
+                              gap: "4px",
+                              opacity: removingMemberId === member.id ? 0.6 : 1
+                            }}
+                            title="Remove Access"
+                          >
+                            {removingMemberId === member.id ? (
+                              <>
+                                <Loader2 size={12} className="animate-spin" />
+                                Removing...
+                              </>
+                            ) : (
+                              <>
+                                <Trash2 size={12} />
+                                Remove
+                              </>
+                            )}
+                          </button>
+                        )}
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
